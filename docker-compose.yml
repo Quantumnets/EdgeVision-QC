@@ -1,0 +1,79 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    command: >-
+      sh -c 'mosquitto_passwd -b -c /mosquitto/data/passwd "$${MQTT_EDGE_USERNAME}" "$${MQTT_EDGE_PASSWORD}" &&
+      mosquitto_passwd -b /mosquitto/data/passwd "$${MQTT_API_USERNAME}" "$${MQTT_API_PASSWORD}" &&
+      mosquitto_passwd -b /mosquitto/data/passwd "$${MQTT_VIEWER_USERNAME}" "$${MQTT_VIEWER_PASSWORD}" &&
+      exec mosquitto -c /mosquitto/config/mosquitto.conf'
+    env_file: .env
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl:/mosquitto/config/acl:ro
+      - ./data/mosquitto:/mosquitto/data
+    ports: ["127.0.0.1:1883:1883"]
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h localhost -p 1883 -u $${MQTT_API_USERNAME} -P $${MQTT_API_PASSWORD} -t factory/defects -C 1 -W 1 || test $$? -eq 27"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+  model-init:
+    build: .
+    command: python scripts/prepare_models.py
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    environment:
+      DATA_DIR: /app/data
+      MODEL_DIR: /app/models
+  api:
+    build: .
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////app/data/edgevision.db
+      MQTT_HOST: mosquitto
+      MQTT_API_USERNAME: ${MQTT_API_USERNAME}
+      MQTT_API_PASSWORD: ${MQTT_API_PASSWORD}
+      DATA_DIR: /app/data
+    depends_on:
+      mosquitto: {condition: service_healthy}
+    volumes: ["./data:/app/data"]
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+  edge:
+    build: .
+    command: python -m edge.edge_inference
+    env_file: .env
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_EDGE_USERNAME: ${MQTT_EDGE_USERNAME}
+      MQTT_EDGE_PASSWORD: ${MQTT_EDGE_PASSWORD}
+      API_URL: http://api:8000
+      DATA_DIR: /app/data
+      MODEL_DIR: /app/models
+    depends_on:
+      mosquitto: {condition: service_healthy}
+      api: {condition: service_healthy}
+      model-init: {condition: service_completed_successfully}
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models:ro
+  simulator:
+    build: .
+    command: python -m edge.frame_simulator
+    env_file: .env
+    environment: {DATA_DIR: /app/data}
+    depends_on: [edge]
+    volumes: ["./data:/app/data"]
+  dashboard:
+    build: .
+    command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501
+    environment: {API_URL: http://api:8000}
+    depends_on: [api]
+    ports: ["127.0.0.1:8501:8501"]
+

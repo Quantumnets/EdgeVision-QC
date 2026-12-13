@@ -1,0 +1,10 @@
+user edge
+topic write factory/defects
+topic write factory/summary
+user api
+topic read factory/defects
+topic read factory/summary
+user viewer
+topic read factory/defects
+topic read factory/summary
+
